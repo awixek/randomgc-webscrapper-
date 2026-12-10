@@ -1,54 +1,147 @@
 import re
 
 BLOCKED_KEYWORDS = [
+    # Gambling / Betting / Casino (direct + indirect)
     "casino",
     "poker",
     "bet",
     "betting",
+    "bets",
+    "bookmaker",
+    "sportsbook",
+    "gamble",
     "gambling",
     "slot",
+    "slots",
+    "roulette",
+    "blackjack",
+    "baccarat",
+    "jackpot",
+    "aviator",
+    "teen patti",
+    "rummy",
+    "satta",
+    "matka",
+    "odds",
+    "wager",
+    "parlay",
+    "bonus hunter",
+    "free spins",
+    "deposit bonus",
+    # 18+ / NSFW / Adult / Explicit
     "18+",
+    "21+",
+    "🔞",
+    "adult",
     "nsfw",
-    "escort",
-    "porn",
     "xxx",
-    "sex",
-    "crypto pump",
-    "forex signal",
-    "binary option",
+    "porn",
+    "porno",
+    "pornography",
+    "erotic",
+    "erotica",
+    "hentai",
+    "rule34",
+    "onlyfans",
+    "fansly",
+    "camgirl",
+    "cam boy",
+    "webcam",
+    "nude",
+    "nudes",
+    "nudity",
+    "naked",
+    "leaks",
+    "leaked",
+    "bdsm",
+    "fetish",
+    "kink",
+    "milf",
+    "teen",
+    "incest",
+    "rape",
+    "gore",
+    "splatter",
+    " snuff",
+    # Escort / Hookup / Dating / Multilingual indirect terms
+    "escort",
+    "escorts",
+    "hookup",
+    "hook up",
+    "fwb",
+    "nsa",
+    "one night",
+    "sugar daddy",
+    "sugar baby",
+    "paid meet",
+    "meetups",
+    "dating",
+    "flirt",
+    "sext",
+    "sexting",
+    "horny",
+    "thirsty",
+    "desperate",
+    "pacar",
+    "pajas",
+    "calientes",
+    "cruising",
+    "satilik",
+    "sange",
+    "seex",
+    "aunty",
+    "bhabhi",
+    "call girl",
+    "massage parlour",
+    "happy ending",
+    "puta",
+    "putas",
+    "salope",
+    "chupak",
+    "kinky",
+    "playboy",
+    # Scams / Crypto Pump / Fake Money / Spam
+    "pump and dump",
+    "signal group",
+    "signals vip",
+    "vip signals",
+    "forex signals",
+    "binary options",
+    "guaranteed profit",
+    "double your money",
+    "investment plan",
+    "ponzi",
+    "mlm",
+    "carding",
+    "cc dump",
+    "cvv",
+    "fullz",
+    "hacked",
+    "cracked accounts",
+    "free netflix",
+    "free nitro",
+    "airdrop scam",
+    "giveaway bot",
+    "spam",
+    "promo only",
+    "paid promo",
 ]
 
-TARGET_KEYWORDS = [
-    "international",
-    "english",
-    "random",
-    "gc",
-    "group chat",
-    "chat",
-    "friends",
-    "global",
-    "worldwide",
-    "talk",
-    "hangout",
-    "chill",
-    "community",
-    "meet",
-]
+# Pre-compile regex patterns so short words like "bet" or "sex" don't falsely match inside unrelated words
+_BLOCKED_PATTERNS = []
+for _kw in BLOCKED_KEYWORDS:
+    _clean = _kw.strip().lower()
+    if not _clean:
+        continue
+    # If keyword starts/ends with alphanumeric, enforce word boundaries
+    _prefix = r"\b" if re.match(r"^\w", _clean) else ""
+    _suffix = r"\b" if re.match(r"\w$", _clean) else ""
+    _BLOCKED_PATTERNS.append(re.compile(f"{_prefix}{re.escape(_clean)}{_suffix}", re.IGNORECASE))
 
-def matches_target_vibe(name: str, description: str = "", username: str = "") -> bool:
-    combined = f"{name} {description} {username}".lower()
-    return any(kw in combined for kw in TARGET_KEYWORDS)
-
-def is_mostly_english_script(name: str) -> bool:
-    # Name mein kam se kam kuch English/Latin letters hone chahiye (pure Russian/Arabic/Turkish spam avoid karne ke liye)
-    latin_chars = re.findall(r"[a-zA-Z]", name or "")
-    return len(latin_chars) >= 3
 
 def is_clean_group(name: str, description: str = "", username: str = "") -> bool:
+    if not name or not name.strip():
+        return False
     combined = f"{name} {description} {username}".lower()
-    if any(word in combined for word in BLOCKED_KEYWORDS):
-        return False
-    if not is_mostly_english_script(name):
-        return False
-    return matches_target_vibe(name, description, username)
+    return not any(pattern.search(combined) for pattern in _BLOCKED_PATTERNS)
     
