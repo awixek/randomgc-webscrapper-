@@ -16,12 +16,20 @@ HEADERS = {
 }
 
 SEARCH_QUERIES = [
-    "international",
     "english",
+    "hindi",
+    "india",
+    "indian",
+    "international",
     "random",
     "chat",
     "friends",
     "global",
+    "spanish",
+    "russian",
+    "turkish",
+    "arabic",
+    "indonesia",
 ]
 
 def load_fallback_seeds(path: str = "data/fallback_seeds.txt") -> set[str]:
@@ -36,45 +44,46 @@ def load_fallback_seeds(path: str = "data/fallback_seeds.txt") -> set[str]:
 
 def extract_usernames_from_html(html: str) -> set[str]:
     found = set()
-    # Pattern 1: @username mentions
     for u in re.findall(r"@([a-zA-Z0-9_]{4,32})", html):
         found.add(u.lower())
-    # Pattern 2: t.me/username links
     for u in re.findall(r"t\.me/([a-zA-Z0-9_]{4,32})", html):
-        if u.lower() not in {"joinchat", "s", "share", "proxy", "socks"}:
+        if u.lower() not in {"joinchat", "s", "share", "proxy", "socks", "addlist"}:
             found.add(u.lower())
     return found
 
-def discover_from_combot(max_pages_per_query: int = 3) -> set[str]:
+def discover_from_combot(top_pages: int = 15, max_pages_per_query: int = 4) -> set[str]:
     found_usernames = set()
 
-    # 1. Main top groups pages (bina query ke)
-    for page in range(1, 4):
+    # 1. Combot Global Top Groups (Pages 1 to 15)
+    for page in range(1, top_pages + 1):
         url = f"https://combot.org/telegram/top/groups?page={page}"
         try:
             resp = requests.get(url, headers=HEADERS, timeout=15)
-            if resp.status_code == 200:
-                found_usernames |= extract_usernames_from_html(resp.text)
-            time.sleep(1.2)
+            if resp.status_code != 200:
+                print(f"Combot top page {page} status: {resp.status_code}")
+                break
+            extracted = extract_usernames_from_html(resp.text)
+            if not extracted and page > 1:
+                break
+            found_usernames |= extracted
+            time.sleep(1.0)
         except Exception as e:
             print(f"Combot top page {page} error: {e}")
+            break
 
-    # 2. Targeted search queries
+    # 2. Language & Topic Search Queries
     for query in SEARCH_QUERIES:
         for page in range(1, max_pages_per_query + 1):
             url = f"https://combot.org/telegram/top/groups?q={query}&page={page}"
             try:
                 resp = requests.get(url, headers=HEADERS, timeout=15)
                 if resp.status_code != 200:
-                    print(f"Combot '{query}' page {page} status: {resp.status_code}")
                     break
-
                 extracted = extract_usernames_from_html(resp.text)
                 if not extracted and page > 1:
                     break
-
                 found_usernames |= extracted
-                time.sleep(1.2)
+                time.sleep(1.0)
             except Exception as e:
                 print(f"Error fetching Combot '{query}' page {page}: {e}")
                 break
@@ -89,12 +98,50 @@ def parse_member_count(extra_text: str) -> int:
     digits = re.sub(r"[^\d]", "", match.group(1))
     return int(digits) if digits else 0
 
+def detect_language(name: str, description: str, username: str) -> str:
+    text = f"{name} {description} {username}"
+    lower = text.lower()
+
+    # Script-based detection
+    if re.search(r"[\u0900-\u097F]", text):
+        return "Hindi"
+    if re.search(r"[\u0400-\u04FF]", text):
+        return "Russian"
+    if re.search(r"[\u0600-\u06FF]", text):
+        return "Arabic"
+    if re.search(r"[\u4E00-\u9FFF]", text):
+        return "Chinese"
+    if re.search(r"[\uAC00-\uD7AF]", text):
+        return "Korean"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "Tamil"
+
+    # Keyword-based detection
+    if any(w in lower for w in ["hindi", "hinglish", "desi", "bharat", "india", "indian", "delhi", "mumbai", "up ", "bihar"]):
+        return "Hindi / Indian"
+    if any(w in lower for w in ["cari ", "teman", "temen", "pacar", "grup ", "dilarang", "indonesia", "indo"]):
+        return "Indonesian"
+    if any(w in lower for w in ["español", "espanol", "grupo", "amigos", "únete"]):
+        return "Spanish"
+    if any(w in lower for w in ["sohbet", "türkiye", "turkiye", "grup", "arkadaş"]):
+        return "Turkish"
+    if any(w in lower for w in ["english", "international", "worldwide", "global"]):
+        return "English"
+
+    return "English / Global"
+
 def detect_category(name: str, description: str) -> str:
     text = f"{name} {description}".lower()
     if "english" in text:
         return "English"
-    if "international" in text or "global" in text:
+    if any(w in text for w in ["hindi", "india", "indian", "desi"]):
+        return "Indian"
+    if any(w in text for w in ["international", "global", "worldwide"]):
         return "International"
+    if any(w in text for w in ["game", "gaming", "esports", "pubg", "bgmi", "free fire"]):
+        return "Gaming"
+    if any(w in text for w in ["study", "exam", "coding", "tech", "students"]):
+        return "Study & Tech"
     return "Random GC"
 
 def fetch_telegram_group(username: str) -> dict | None:
@@ -113,7 +160,6 @@ def fetch_telegram_group(username: str) -> dict | None:
             return None
 
         extra_text = extra_el.get_text(" ", strip=True)
-        # Sirf groups lo, channels ("subscribers") ya bots skip karo
         if "members" not in extra_text.lower():
             return None
 
@@ -129,6 +175,7 @@ def fetch_telegram_group(username: str) -> dict | None:
             "invite_link": url,
             "description": description,
             "members_count": parse_member_count(extra_text),
+            "language": detect_language(name, description, username),
             "category": detect_category(name, description),
             "is_active": True,
         }
@@ -171,7 +218,7 @@ def save_groups_to_json(new_groups: list[dict], path: str = OUTPUT_JSON_PATH) ->
     print(f"Saved {len(sorted_groups)} total groups to {path}.")
 
 def main() -> None:
-    candidates = discover_from_combot(max_pages_per_query=3) | load_fallback_seeds()
+    candidates = discover_from_combot(top_pages=15, max_pages_per_query=4) | load_fallback_seeds()
     print(f"Total unique candidate usernames: {len(candidates)}")
 
     valid_groups = []
@@ -180,10 +227,10 @@ def main() -> None:
         if group_data:
             valid_groups.append(group_data)
             print(
-                f"Added [{group_data['category']}]: {group_data['name']} "
-                f"(@{group_data['username']}) - {group_data['members_count']} members"
+                f"Added [{group_data['language']} | {group_data['category']}]: "
+                f"{group_data['name']} (@{group_data['username']}) - {group_data['members_count']}"
             )
-        time.sleep(1.2)
+        time.sleep(1.0)
 
     save_groups_to_json(valid_groups)
 
