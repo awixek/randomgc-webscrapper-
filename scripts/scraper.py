@@ -4,7 +4,7 @@ import re
 import time
 import requests
 from bs4 import BeautifulSoup
-from filters import is_clean_group, starts_with_international
+from filters import is_clean_group
 
 OUTPUT_JSON_PATH = "data/international_groups.json"
 
@@ -14,6 +14,15 @@ HEADERS = {
         "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
     )
 }
+
+SEARCH_QUERIES = [
+    "international",
+    "english",
+    "random",
+    "chat",
+    "friends",
+    "global",
+]
 
 def load_fallback_seeds(path: str = "data/fallback_seeds.txt") -> set[str]:
     seeds = set()
@@ -25,27 +34,52 @@ def load_fallback_seeds(path: str = "data/fallback_seeds.txt") -> set[str]:
                     seeds.add(clean)
     return seeds
 
-def discover_from_combot(max_pages: int = 5) -> set[str]:
+def extract_usernames_from_html(html: str) -> set[str]:
+    found = set()
+    # Pattern 1: @username mentions
+    for u in re.findall(r"@([a-zA-Z0-9_]{4,32})", html):
+        found.add(u.lower())
+    # Pattern 2: t.me/username links
+    for u in re.findall(r"t\.me/([a-zA-Z0-9_]{4,32})", html):
+        if u.lower() not in {"joinchat", "s", "share", "proxy", "socks"}:
+            found.add(u.lower())
+    return found
+
+def discover_from_combot(max_pages_per_query: int = 3) -> set[str]:
     found_usernames = set()
-    for page in range(1, max_pages + 1):
-        url = f"https://combot.org/telegram/top/groups?q=international&page={page}"
+
+    # 1. Main top groups pages (bina query ke)
+    for page in range(1, 4):
+        url = f"https://combot.org/telegram/top/groups?page={page}"
         try:
             resp = requests.get(url, headers=HEADERS, timeout=15)
-            if resp.status_code != 200:
-                print(f"Combot page {page} returned status {resp.status_code}")
-                break
-
-            matches = re.findall(r"@([a-zA-Z0-9_]{4,32})", resp.text)
-            if not matches and page > 1:
-                break
-
-            for u in matches:
-                found_usernames.add(u.lower())
-
-            time.sleep(1.5)
+            if resp.status_code == 200:
+                found_usernames |= extract_usernames_from_html(resp.text)
+            time.sleep(1.2)
         except Exception as e:
-            print(f"Error fetching Combot page {page}: {e}")
-            break
+            print(f"Combot top page {page} error: {e}")
+
+    # 2. Targeted search queries
+    for query in SEARCH_QUERIES:
+        for page in range(1, max_pages_per_query + 1):
+            url = f"https://combot.org/telegram/top/groups?q={query}&page={page}"
+            try:
+                resp = requests.get(url, headers=HEADERS, timeout=15)
+                if resp.status_code != 200:
+                    print(f"Combot '{query}' page {page} status: {resp.status_code}")
+                    break
+
+                extracted = extract_usernames_from_html(resp.text)
+                if not extracted and page > 1:
+                    break
+
+                found_usernames |= extracted
+                time.sleep(1.2)
+            except Exception as e:
+                print(f"Error fetching Combot '{query}' page {page}: {e}")
+                break
+
+    print(f"Discovered {len(found_usernames)} raw usernames from Combot.")
     return found_usernames
 
 def parse_member_count(extra_text: str) -> int:
@@ -54,6 +88,14 @@ def parse_member_count(extra_text: str) -> int:
         return 0
     digits = re.sub(r"[^\d]", "", match.group(1))
     return int(digits) if digits else 0
+
+def detect_category(name: str, description: str) -> str:
+    text = f"{name} {description}".lower()
+    if "english" in text:
+        return "English"
+    if "international" in text or "global" in text:
+        return "International"
+    return "Random GC"
 
 def fetch_telegram_group(username: str) -> dict | None:
     url = f"https://t.me/{username}"
@@ -71,18 +113,14 @@ def fetch_telegram_group(username: str) -> dict | None:
             return None
 
         extra_text = extra_el.get_text(" ", strip=True)
-        # Channels ("subscribers") aur bots ko skip karo; sirf groups lo
+        # Sirf groups lo, channels ("subscribers") ya bots skip karo
         if "members" not in extra_text.lower():
             return None
 
         name = title_el.get_text(" ", strip=True)
         description = desc_el.get_text(" ", strip=True) if desc_el else ""
 
-        if not starts_with_international(name):
-            return None
-
         if not is_clean_group(name, description, username):
-            print(f"Filtered out spam/blocked group: @{username}")
             return None
 
         return {
@@ -91,7 +129,7 @@ def fetch_telegram_group(username: str) -> dict | None:
             "invite_link": url,
             "description": description,
             "members_count": parse_member_count(extra_text),
-            "category": "International",
+            "category": detect_category(name, description),
             "is_active": True,
         }
     except Exception as e:
@@ -121,7 +159,6 @@ def save_groups_to_json(new_groups: list[dict], path: str = OUTPUT_JSON_PATH) ->
     for grp in new_groups:
         merged[grp["username"].lower()] = grp
 
-    # Member count ke hisaab se descending sort
     sorted_groups = sorted(
         merged.values(),
         key=lambda x: x.get("members_count", 0),
@@ -134,7 +171,7 @@ def save_groups_to_json(new_groups: list[dict], path: str = OUTPUT_JSON_PATH) ->
     print(f"Saved {len(sorted_groups)} total groups to {path}.")
 
 def main() -> None:
-    candidates = discover_from_combot(max_pages=5) | load_fallback_seeds()
+    candidates = discover_from_combot(max_pages_per_query=3) | load_fallback_seeds()
     print(f"Total unique candidate usernames: {len(candidates)}")
 
     valid_groups = []
@@ -143,13 +180,13 @@ def main() -> None:
         if group_data:
             valid_groups.append(group_data)
             print(
-                f"Found: {group_data['name']} (@{group_data['username']}) - "
-                f"{group_data['members_count']} members"
+                f"Added [{group_data['category']}]: {group_data['name']} "
+                f"(@{group_data['username']}) - {group_data['members_count']} members"
             )
-        time.sleep(1.5)
+        time.sleep(1.2)
 
     save_groups_to_json(valid_groups)
 
 if __name__ == "__main__":
     main()
-    
+        
