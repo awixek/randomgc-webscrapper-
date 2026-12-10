@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import time
@@ -5,8 +6,7 @@ import requests
 from bs4 import BeautifulSoup
 from filters import is_clean_group, starts_with_international
 
-SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
-SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
+OUTPUT_JSON_PATH = "data/international_groups.json"
 
 HEADERS = {
     "User-Agent": (
@@ -98,21 +98,40 @@ def fetch_telegram_group(username: str) -> dict | None:
         print(f"Error checking @{username}: {e}")
         return None
 
-def upsert_to_supabase(rows: list[dict]) -> None:
-    if not rows:
-        print("No matching 'International...' groups found to upsert.")
-        return
+def load_existing_groups(path: str = OUTPUT_JSON_PATH) -> dict[str, dict]:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            items = json.load(f)
+            if isinstance(items, list):
+                return {
+                    item["username"].lower(): item
+                    for item in items
+                    if isinstance(item, dict) and item.get("username")
+                }
+    except Exception as e:
+        print(f"Warning reading existing {path}: {e}")
+    return {}
 
-    endpoint = f"{SUPABASE_URL}/rest/v1/telegram_groups?on_conflict=username"
-    headers = {
-        "apikey": SUPABASE_SERVICE_KEY,
-        "Authorization": f"Bearer {SUPABASE_SERVICE_KEY}",
-        "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates",
-    }
-    resp = requests.post(endpoint, json=rows, headers=headers, timeout=25)
-    resp.raise_for_status()
-    print(f"Successfully upserted {len(rows)} groups into Supabase.")
+def save_groups_to_json(new_groups: list[dict], path: str = OUTPUT_JSON_PATH) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    merged = load_existing_groups(path)
+
+    for grp in new_groups:
+        merged[grp["username"].lower()] = grp
+
+    # Member count ke hisaab se descending sort
+    sorted_groups = sorted(
+        merged.values(),
+        key=lambda x: x.get("members_count", 0),
+        reverse=True,
+    )
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(sorted_groups, f, ensure_ascii=False, indent=2)
+
+    print(f"Saved {len(sorted_groups)} total groups to {path}.")
 
 def main() -> None:
     candidates = discover_from_combot(max_pages=5) | load_fallback_seeds()
@@ -123,11 +142,14 @@ def main() -> None:
         group_data = fetch_telegram_group(username)
         if group_data:
             valid_groups.append(group_data)
-            print(f"Added: {group_data['name']} (@{group_data['username']}) - {group_data['members_count']} members")
+            print(
+                f"Found: {group_data['name']} (@{group_data['username']}) - "
+                f"{group_data['members_count']} members"
+            )
         time.sleep(1.5)
 
-    upsert_to_supabase(valid_groups)
+    save_groups_to_json(valid_groups)
 
 if __name__ == "__main__":
     main()
-          
+    
